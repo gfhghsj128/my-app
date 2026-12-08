@@ -16,6 +16,7 @@ type Entry = {
   memo: string; // 아래 흐린 글씨 (없으면 비워 둠)
   isExample: boolean; // 예시 데이터인지
   poster?: string; // 영화 글이면 찾아온 포스터 주소 (없으면 비어 있음)
+  photo?: string; // 글과 함께 고른 사진 (없으면 비어 있음)
 };
 
 // 예시 기록을 카드 모양으로 바꿔 둡니다.
@@ -65,13 +66,16 @@ function readSaved() {
 }
 
 // 목록을 저장하고, 화면에 "바뀌었다"고 알리기
+// 저장에 성공하면 true, 실패하면 false를 돌려줍니다.
 function saveEntries(list: Entry[]) {
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(list));
   } catch {
-    // 저장 공간을 쓸 수 없는 브라우저(예: 일부 비공개 창)에서는 저장되지 않습니다.
+    // 저장 공간이 꽉 찼거나, 쓸 수 없는 브라우저(예: 일부 비공개 창)일 때
+    return false;
   }
   listeners.forEach((onChange) => onChange());
+  return true;
 }
 
 // 저장된 글자를 목록으로 바꾸기. 저장된 것이 없으면 예시를 보여 줍니다.
@@ -128,12 +132,46 @@ function saveBackgroundFor(day: string, picture: string | null) {
   return true;
 }
 
+// ───── 기본 배경 색 ─────
+// 배경 사진을 정하지 않은 날에 보이는 바탕색입니다. 모든 날짜에 함께 쓰입니다.
+const DEFAULT_COLOR_KEY = "today-default-color";
+
+// 고를 수 있는 색들 (이름, 색 값)
+const defaultColors = [
+  { name: "흰색", value: "#ffffff" },
+  { name: "연노랑", value: "#fef9c3" },
+  { name: "연분홍", value: "#fce7f3" },
+  { name: "하늘색", value: "#e0f2fe" },
+  { name: "연두", value: "#ecfccb" },
+  { name: "연보라", value: "#ede9fe" },
+];
+
+// 저장된 색 읽기. 없거나 목록에 없는 값이면 흰색입니다.
+function readDefaultColor() {
+  try {
+    const saved = localStorage.getItem(DEFAULT_COLOR_KEY);
+    if (saved && defaultColors.some((color) => color.value === saved)) {
+      return saved;
+    }
+  } catch {
+    // 저장 공간을 쓸 수 없으면 흰색
+  }
+  return defaultColors[0].value;
+}
+
+function saveDefaultColor(value: string) {
+  try {
+    localStorage.setItem(DEFAULT_COLOR_KEY, value);
+  } catch {
+    // 저장 공간을 쓸 수 없는 브라우저에서는 저장되지 않습니다.
+  }
+  listeners.forEach((onChange) => onChange());
+}
+
 // 고른 사진을 알맞은 크기로 줄여서, 저장할 수 있는 글자 형태로 바꿉니다.
 // (브라우저 저장 공간이 작아서, 큰 사진은 그대로 넣을 수 없습니다.)
-async function shrinkPicture(file: File) {
-  // 가로·세로 중 긴 쪽을 1280픽셀까지 줄입니다.
-  // 날짜마다 사진을 저장하므로, 저장 공간을 아끼려고 조금 작게 만듭니다.
-  const MAX = 1280;
+// MAX: 가로·세로 중 긴 쪽을 몇 픽셀까지 줄일지 (배경은 1280, 글 사진은 480)
+async function shrinkPicture(file: File, MAX = 1280) {
   const bitmap = await createImageBitmap(file);
   const scale = Math.min(1, MAX / Math.max(bitmap.width, bitmap.height));
   const canvas = document.createElement("canvas");
@@ -178,6 +216,18 @@ export default function Home() {
   // 그 날짜의 배경 사진 (없으면 null → 기본 하늘 사진)
   const background = shownDay ? (backgrounds[shownDay] ?? null) : null;
   const [backgroundMessage, setBackgroundMessage] = useState("");
+  const [isColorOpen, setIsColorOpen] = useState(false); // 기본 배경 색 칸이 펼쳐져 있는지
+  // 기본 배경 색 (화면을 그리기 전에는 흰색)
+  const defaultColor = useSyncExternalStore(
+    subscribe,
+    readDefaultColor,
+    () => defaultColors[0].value,
+  );
+
+  // 기본 배경 색을 페이지 바탕에 적용합니다. 사진이 있는 날은 사진이 위에 덮입니다.
+  useEffect(() => {
+    document.body.style.backgroundColor = defaultColor;
+  }, [defaultColor]);
 
   // 배경 사진이 바뀌면 페이지 바탕에 바로 적용합니다.
   useEffect(() => {
@@ -215,9 +265,9 @@ export default function Home() {
 
   const [date, setDate] = useState("");
   const [text, setText] = useState("");
-  const [source, setSource] = useState("");
   const [isWriteOpen, setIsWriteOpen] = useState(true); // 끄적이기 칸이 펼쳐져 있는지
-  const [posterMessage, setPosterMessage] = useState("");
+  const [formMessage, setFormMessage] = useState("");
+  const [photo, setPhoto] = useState<string | null>(null); // 글과 함께 고른 사진
 
   // 수정 중인 카드의 번호(없으면 null)와, 수정 칸에 적힌 값들
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -232,51 +282,40 @@ export default function Home() {
     const newEntry: Entry = {
       id: newId(),
       date: date || today(), // 날짜를 비워 두면 오늘 날짜를 씁니다.
-      label: source.trim() || "출처 없음",
+      label: "출처 없음", // 끄적이기에는 출처 칸이 없습니다. (수정에서 적을 수 있습니다)
       title: text.trim(),
       memo: "",
       isExample: false,
+      ...(photo ? { photo } : {}), // 사진을 골랐을 때만 넣습니다.
     };
 
-    saveEntries([newEntry, ...entries]); // 새 카드를 맨 위에 넣고 저장합니다.
-
-    // 출처를 적었으면 그 제목으로 영화 포스터를 찾아 붙입니다.
-    const movieTitle = source.trim();
-    if (movieTitle) {
-      findPoster(newEntry.id, movieTitle);
-    } else {
-      setPosterMessage("");
+    // 새 카드를 맨 위에 넣고 저장합니다.
+    if (!saveEntries([newEntry, ...entries])) {
+      // 저장에 실패하면 적은 내용을 지우지 않고 그대로 둡니다.
+      setFormMessage(
+        "저장 공간이 부족해 추가하지 못했습니다. 사진을 빼거나, 사진이 있는 글을 몇 개 지워 보세요.",
+      );
+      return;
     }
+
+    setFormMessage("");
 
     // 다음 글을 적을 수 있게 빈칸을 비웁니다.
     setDate("");
     setText("");
-    setSource("");
+    setPhoto(null);
   }
 
-  // 서버 파일(app/api/poster/route.ts)에 영화 제목을 보내 포스터를 받아 옵니다.
-  async function findPoster(entryId: string, movieTitle: string) {
-    setPosterMessage(`「${movieTitle}」 포스터를 찾는 중…`);
+  // 글에 붙일 사진을 골랐을 때: 작게 줄여서 잠시 들고 있습니다.
+  async function handlePickPhoto(event: React.ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0];
+    event.target.value = ""; // 같은 사진을 다시 골라도 반응하게 비워 둡니다.
+    if (!file) return;
     try {
-      const response = await fetch(
-        `/api/poster?title=${encodeURIComponent(movieTitle)}`,
-      );
-      const data: { poster?: string | null; message?: string } =
-        await response.json();
-      if (!data.poster) {
-        setPosterMessage(data.message ?? "포스터를 찾지 못했어요.");
-        return;
-      }
-      // 기다리는 사이 목록이 바뀌었을 수 있어서, 저장된 최신 목록에 붙입니다.
-      const latest = parseEntries(readSaved());
-      saveEntries(
-        latest.map((entry) =>
-          entry.id === entryId ? { ...entry, poster: data.poster! } : entry,
-        ),
-      );
-      setPosterMessage(`「${movieTitle}」 포스터를 달력에 붙였습니다.`);
+      setPhoto(await shrinkPicture(file, 480));
+      setFormMessage("");
     } catch {
-      setPosterMessage("포스터를 찾지 못했어요. 인터넷 연결을 확인해 주세요.");
+      setFormMessage("이 파일은 열 수 없습니다. 사진 파일을 골라 주세요.");
     }
   }
 
@@ -361,33 +400,55 @@ export default function Home() {
           <textarea
             id="quote-text"
             rows={4}
-            required
             value={text}
             onChange={(event) => setText(event.target.value)}
             placeholder="마음에 남은 문장을 적어 보세요"
             className="mt-1 w-full rounded-md border border-stone-300 px-3 py-2"
           />
 
-          <label htmlFor="quote-source" className="mt-4 block text-sm font-medium">
-            출처
-          </label>
-          <input
-            id="quote-source"
-            type="text"
-            value={source}
-            onChange={(event) => setSource(event.target.value)}
-            className="mt-1 w-full rounded-md border border-stone-300 px-3 py-2"
-          />
+          {/* 사진 (고르지 않아도 됩니다). 달력 칸과 카드에만 보이고, 배경은 바뀌지 않습니다. */}
+          <p className="mt-4 text-sm font-medium">
+            사진 <span className="text-stone-500">(고르지 않아도 됩니다)</span>
+          </p>
+          <div className="mt-1 flex items-center gap-3">
+            {photo && (
+              <Image
+                src={photo}
+                alt="고른 사진 미리 보기"
+                width={64}
+                height={64}
+                unoptimized
+                className="size-16 rounded-md object-cover"
+              />
+            )}
+            <label className="cursor-pointer rounded-md border border-stone-300 px-3 py-1.5 text-sm hover:bg-stone-100">
+              {photo ? "다른 사진" : "사진 고르기"}
+              <input
+                type="file"
+                accept="image/*"
+                onChange={handlePickPhoto}
+                className="sr-only"
+              />
+            </label>
+            {photo && (
+              <button
+                type="button"
+                onClick={() => setPhoto(null)}
+                className="rounded-md border border-stone-300 px-3 py-1.5 text-sm hover:bg-stone-100"
+              >
+                사진 빼기
+              </button>
+            )}
+          </div>
 
           <button
             type="submit"
-            disabled={text.trim() === ""}
-            className="mt-4 w-full rounded-md bg-teal-700 px-4 py-2 font-semibold text-white hover:bg-teal-800 disabled:cursor-not-allowed disabled:bg-stone-300"
+            className="mt-4 w-full rounded-md bg-teal-700 px-4 py-2 font-semibold text-white hover:bg-teal-800"
           >
             목록에 추가
           </button>
           <p role="status" className="mt-2 text-sm text-stone-600">
-            {posterMessage}
+            {formMessage}
           </p>
         </div>
       </form>
@@ -397,7 +458,8 @@ export default function Home() {
         backgrounds={backgrounds}
         selected={selectedDay}
         onSelect={handleSelectDay}
-        picture={background ?? "/background.png"}
+        picture={background}
+        defaultColor={defaultColor}
         pictureDay={shownDay}
       />
 
@@ -477,9 +539,12 @@ export default function Home() {
                 // 평소: 카드 내용과 [수정] [삭제] 버튼을 보여 줍니다.
                 <>
                   <div className="flex flex-wrap items-center gap-2 text-sm text-stone-600">
-                    <span className="rounded-md bg-teal-50 px-2 py-0.5 font-medium text-teal-800">
-                      {entry.label}
-                    </span>
+                    {/* 출처를 비워 둔 글은 「출처 없음」 표시를 보여 주지 않습니다. */}
+                    {entry.label !== "출처 없음" && (
+                      <span className="rounded-md bg-teal-50 px-2 py-0.5 font-medium text-teal-800">
+                        {entry.label}
+                      </span>
+                    )}
                     <time dateTime={entry.date}>{entry.date}</time>
                     {entry.isExample && (
                       <span className="rounded-full bg-amber-100 px-2 py-0.5 text-amber-900">
@@ -487,9 +552,22 @@ export default function Home() {
                       </span>
                     )}
                   </div>
-                  <h3 className="mt-2 font-semibold whitespace-pre-line">
-                    {entry.title}
-                  </h3>
+                  {/* 글을 비워 두고 추가한 카드는 이 줄을 건너뜁니다. */}
+                  {entry.title && (
+                    <h3 className="mt-2 font-semibold whitespace-pre-line">
+                      {entry.title}
+                    </h3>
+                  )}
+                  {entry.photo && (
+                    <Image
+                      src={entry.photo}
+                      alt={`${entry.date}에 붙인 사진`}
+                      width={96}
+                      height={96}
+                      unoptimized
+                      className="mt-2 size-24 rounded-md object-cover"
+                    />
+                  )}
                   {entry.memo && (
                     <p className="mt-1 text-stone-600">{entry.memo}</p>
                   )}
@@ -577,12 +655,41 @@ export default function Home() {
             {backgroundMessage}
           </p>
         </div>
-      </section>
 
-      <p className="mt-8 text-sm text-stone-600">
-        적은 글은 이 브라우저에 저장됩니다. 다른 컴퓨터나 다른 브라우저에서는
-        보이지 않습니다.
-      </p>
+        {/* 기본 배경 색 고르기: 사진을 정하지 않은 모든 날에 쓰입니다.
+            처음에는 접혀 있고, 제목을 누르면 색 단추가 나옵니다. */}
+        <div className="mt-2 flex flex-wrap items-center gap-2">
+          <h2 className="font-semibold">
+            <button
+              type="button"
+              onClick={() => setIsColorOpen(!isColorOpen)}
+              aria-expanded={isColorOpen}
+              className="hover:text-teal-800"
+            >
+              기본 배경 색{" "}
+              <span className="font-normal text-stone-500">
+                {isColorOpen ? "▲" : "▼"}
+              </span>
+            </button>
+          </h2>
+          {isColorOpen && defaultColors.map((color) => (
+            <button
+              key={color.value}
+              type="button"
+              onClick={() => saveDefaultColor(color.value)}
+              aria-label={color.name}
+              aria-pressed={defaultColor === color.value}
+              title={color.name}
+              style={{ backgroundColor: color.value }}
+              className={`size-7 rounded-full border ${
+                defaultColor === color.value
+                  ? "border-2 border-black"
+                  : "border-stone-300"
+              }`}
+            />
+          ))}
+        </div>
+      </section>
     </main>
   );
 }
@@ -605,13 +712,15 @@ function Calendar({
   onSelect,
   picture,
   pictureDay,
+  defaultColor,
 }: {
   entries: Entry[]; // 글 목록
   backgrounds: Record<string, string>; // 날짜별 배경 사진
   selected: string | null; // 누른 날짜
   onSelect: (day: string | null) => void; // 날짜를 누르면 알려 줄 곳
-  picture: string; // 지금 보이는 배경 사진 (작게 보여 줄 그림)
+  picture: string | null; // 지금 보이는 배경 사진 (없으면 null → 흰 네모)
   pictureDay: string | null; // 그 사진의 날짜
+  defaultColor: string; // 기본 배경 색 (사진이 없을 때 네모 색)
 }) {
   const isBrowser = useIsBrowser();
   // 보고 있는 달 (null이면 이번 달)
@@ -622,7 +731,7 @@ function Calendar({
   // 오늘 날짜는 브라우저에서만 정확히 알 수 있어서, 그 전에는 빈 상자를 보여 줍니다.
   if (!isBrowser) {
     return (
-      <section className="mt-8 h-96 rounded-xl border border-stone-200 bg-white" />
+      <section className="mt-8 h-96 rounded-xl border border-black bg-white" />
     );
   }
 
@@ -634,11 +743,16 @@ function Calendar({
   // 날짜마다 글이 몇 개인지 세고, 영화 포스터도 날짜별로 모읍니다.
   const countByDate = new Map<string, number>();
   const posterByDate = new Map<string, string>();
+  const photoByDate = new Map<string, string>();
   for (const entry of entries) {
     countByDate.set(entry.date, (countByDate.get(entry.date) ?? 0) + 1);
     // 그날 영화가 여러 편이면 맨 위(가장 최근에 적은) 글의 포스터를 씁니다.
     if (entry.poster && !posterByDate.has(entry.date)) {
       posterByDate.set(entry.date, entry.poster);
+    }
+    // 글에 붙인 사진도 같은 방법으로 모읍니다.
+    if (entry.photo && !photoByDate.has(entry.date)) {
+      photoByDate.set(entry.date, entry.photo);
     }
   }
 
@@ -657,25 +771,42 @@ function Calendar({
     onSelect(null);
   }
 
+  // 달력 제목 옆 작은 그림: 그 날짜 칸에 뜨는 사진과 같은 순서로 고릅니다.
+  // (배경 사진 → 글에 붙인 사진 → 영화 포스터, 다 없으면 기본 배경 색 네모)
+  const headerPicture =
+    picture ??
+    (pictureDay
+      ? (photoByDate.get(pictureDay) ?? posterByDate.get(pictureDay) ?? null)
+      : null);
+
   const selectedEntries = selected
     ? entries.filter((entry) => entry.date === selected)
     : [];
 
   return (
-    <section className="mt-8 rounded-xl border border-stone-200 bg-white p-4">
+    <section className="mt-8 rounded-xl border border-black bg-white p-4">
       {/* 달력 제목(왼쪽)과 지금 배경 사진의 작은 그림(오른쪽).
-          그날 사진이 없으면 기본 하늘 사진입니다.
+          그날 날짜 칸에 뜨는 사진과 같은 사진입니다. 없으면 기본 배경 색 네모입니다.
           unoptimized: 내가 고른 사진을 그대로 보여 줍니다. */}
       <div className="flex items-center justify-between gap-4">
         <h2 className="text-lg font-semibold">달력</h2>
-        <Image
-          src={picture}
-          alt={pictureDay ? `${pictureDay} 배경 사진` : "배경 사진"}
-          width={64}
-          height={64}
-          unoptimized
-          className="size-16 shrink-0 rounded-lg border-2 border-white object-cover shadow-md"
-        />
+        {headerPicture ? (
+          <Image
+            src={headerPicture}
+            alt={pictureDay ? `${pictureDay} 배경 사진` : "배경 사진"}
+            width={64}
+            height={64}
+            unoptimized
+            className="size-16 shrink-0 rounded-lg border-2 border-white object-cover shadow-md"
+          />
+        ) : (
+          <div
+            role="img"
+            aria-label="기본 배경 색"
+            style={{ backgroundColor: defaultColor }}
+            className="size-16 shrink-0 rounded-lg border-2 border-white shadow-md"
+          />
+        )}
       </div>
 
       <div className="mt-3 flex items-center justify-between">
@@ -712,9 +843,11 @@ function Calendar({
           const count = countByDate.get(dateText) ?? 0;
           const isSelected = dateText === selected;
           const isToday = dateText === todayText;
-          // 직접 고른 배경 사진이 먼저, 없으면 그날 본 영화 포스터
+          // 보여 줄 순서: 배경 사진 → 글에 붙인 사진 → 영화 포스터
           const dayPicture =
-            backgrounds[dateText] ?? posterByDate.get(dateText);
+            backgrounds[dateText] ??
+            photoByDate.get(dateText) ??
+            posterByDate.get(dateText);
           const hasBackground = backgrounds[dateText] !== undefined;
           const hasPicture = dayPicture !== undefined;
 
@@ -727,7 +860,7 @@ function Calendar({
                 hasBackground
                   ? ", 배경 사진 있음"
                   : hasPicture
-                    ? ", 영화 포스터 있음"
+                    ? ", 사진 있음"
                     : ""
               }`}
               aria-pressed={isSelected}
@@ -740,15 +873,8 @@ function Calendar({
               }`}
             >
               {day}
-              {/* 초록 점: 글이 있는 날 / 작은 사진: 배경 사진이나 영화 포스터가 있는 날 */}
-              <span className="mt-0.5 flex h-6 items-center gap-0.5">
-                {count > 0 && (
-                  <span
-                    className={`h-1.5 w-1.5 rounded-full ${
-                      isSelected ? "bg-white" : "bg-teal-700"
-                    }`}
-                  />
-                )}
+              {/* 작은 사진: 배경 사진, 글에 붙인 사진, 영화 포스터가 있는 날 */}
+              <span className="mt-0.5 flex h-6 items-center">
                 {hasPicture && (
                   <Image
                     src={dayPicture}
@@ -775,9 +901,12 @@ function Calendar({
               {selectedEntries.map((entry) => (
                 <li key={entry.id} className="rounded-md bg-stone-50 p-3">
                   <p className="font-semibold whitespace-pre-line">
-                    {entry.title}
+                    {entry.title || "(글 없음)"}
                   </p>
-                  <p className="mt-1 text-sm text-stone-600">{entry.label}</p>
+                  {/* 출처를 비워 둔 글은 「출처 없음」을 보여 주지 않습니다. */}
+                  {entry.label !== "출처 없음" && (
+                    <p className="mt-1 text-sm text-stone-600">{entry.label}</p>
+                  )}
                 </li>
               ))}
             </ul>

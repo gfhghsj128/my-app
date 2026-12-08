@@ -25,12 +25,11 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
       lang="ko"
       className={`${penFont.className} h-full text-[length:112.5%] antialiased`}
     >
-      {/* 기본 배경 그림: public/background.png (하늘 사진)
+      {/* 기본 배경: 흰색 바탕 (bg-white)
           날짜별 배경을 정한 날은 그 사진이 대신 보입니다 (app/page.tsx).
-          bg-cover: 화면을 꽉 채움 / bg-center: 가운데 맞춤
-          bg-fixed: 스크롤해도 배경은 제자리에 있음
-          bg-stone-50: 그림을 불러오기 전에 잠깐 보이는 바탕색 */}
-      <body className="min-h-full bg-stone-50 bg-[url('/background.png')] bg-cover bg-fixed bg-center text-stone-900">
+          bg-cover: 사진이 화면을 꽉 채움 / bg-center: 가운데 맞춤
+          bg-fixed: 스크롤해도 배경은 제자리에 있음 */}
+      <body className="min-h-full bg-white bg-cover bg-fixed bg-center text-stone-900">
         {children}
       </body>
     </html>
