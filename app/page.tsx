@@ -1,45 +1,789 @@
+"use client";
+// 맨 위의 "use client"는 이 화면이 브라우저에서 움직인다는 표시입니다.
+// 버튼을 누르면 목록이 바뀌는 것처럼, 화면이 반응하려면 필요합니다.
+
+import Image from "next/image";
+import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { sampleActivities } from "@/data/sample-activities";
-import { siteDescription, siteTitle } from "@/data/site";
+import { siteTitle } from "@/data/site";
+
+// 목록에 보이는 카드 한 장의 모양
+type Entry = {
+  id: string; // 카드마다 다른 번호
+  date: string; // 날짜 (연-월-일)
+  label: string; // 날짜 옆 작은 표시 (출처 또는 분류)
+  title: string; // 굵은 글씨로 보이는 내용
+  memo: string; // 아래 흐린 글씨 (없으면 비워 둠)
+  isExample: boolean; // 예시 데이터인지
+  poster?: string; // 영화 글이면 찾아온 포스터 주소 (없으면 비어 있음)
+};
+
+// 예시 기록을 카드 모양으로 바꿔 둡니다.
+const exampleEntries: Entry[] = sampleActivities.map((activity) => ({
+  id: `example-${activity.id}`,
+  date: activity.date,
+  label: activity.category,
+  title: activity.title,
+  memo: activity.memo,
+  isExample: true,
+}));
+
+// 오늘 날짜를 "2026-12-08" 모양으로 돌려줍니다.
+function today() {
+  return new Date().toLocaleDateString("sv-SE");
+}
+
+// 새 카드의 번호: 지금 시각(밀리초)을 글자로 씁니다.
+function newId() {
+  return String(Date.now());
+}
+
+// ───── 저장 기능 ─────
+// 글 목록을 이 브라우저 안의 저장 공간(localStorage)에 넣어 둡니다.
+// 새로 고침하거나 창을 닫았다 열어도 남아 있습니다.
+// 다만 이 컴퓨터, 이 브라우저에만 저장됩니다. 다른 기기에서는 보이지 않습니다.
+const STORAGE_KEY = "today-quotes";
+const listeners = new Set<() => void>();
+
+// 저장된 내용이 바뀌면 화면에 알려 주는 연결
+function subscribe(onChange: () => void) {
+  listeners.add(onChange);
+  window.addEventListener("storage", onChange); // 다른 탭에서 바꿔도 알림
+  return () => {
+    listeners.delete(onChange);
+    window.removeEventListener("storage", onChange);
+  };
+}
+
+// 저장된 글자 그대로 읽어 오기 (없으면 null)
+function readSaved() {
+  try {
+    return localStorage.getItem(STORAGE_KEY);
+  } catch {
+    return null;
+  }
+}
+
+// 목록을 저장하고, 화면에 "바뀌었다"고 알리기
+function saveEntries(list: Entry[]) {
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(list));
+  } catch {
+    // 저장 공간을 쓸 수 없는 브라우저(예: 일부 비공개 창)에서는 저장되지 않습니다.
+  }
+  listeners.forEach((onChange) => onChange());
+}
+
+// 저장된 글자를 목록으로 바꾸기. 저장된 것이 없으면 예시를 보여 줍니다.
+function parseEntries(saved: string | null): Entry[] {
+  if (!saved) return exampleEntries;
+  try {
+    const list = JSON.parse(saved);
+    return Array.isArray(list) ? list : exampleEntries;
+  } catch {
+    return exampleEntries;
+  }
+}
+
+// ───── 날짜별 배경 사진 저장 ─────
+// 날짜마다 고른 배경 사진을 이 브라우저 안에 저장합니다.
+// 저장 모양: { "2026-12-08": 사진, "2026-12-09": 사진, ... }
+const BACKGROUNDS_KEY = "today-backgrounds";
+
+function readBackgrounds() {
+  try {
+    return localStorage.getItem(BACKGROUNDS_KEY);
+  } catch {
+    return null;
+  }
+}
+
+// 저장된 글자를 { 날짜: 사진 } 모양으로 바꿉니다.
+function parseBackgrounds(saved: string | null): Record<string, string> {
+  if (!saved) return {};
+  try {
+    const map = JSON.parse(saved);
+    return map && typeof map === "object" ? map : {};
+  } catch {
+    return {};
+  }
+}
+
+// 그 날짜의 사진을 저장하거나, null이면 지워서 기본 배경으로 돌립니다.
+// 저장에 성공하면 true, 실패하면 false를 돌려줍니다.
+function saveBackgroundFor(day: string, picture: string | null) {
+  const map = parseBackgrounds(readBackgrounds());
+  if (picture) map[day] = picture;
+  else delete map[day];
+  try {
+    if (Object.keys(map).length > 0) {
+      localStorage.setItem(BACKGROUNDS_KEY, JSON.stringify(map));
+    } else {
+      localStorage.removeItem(BACKGROUNDS_KEY);
+    }
+  } catch {
+    return false; // 저장 공간이 꽉 찼거나 쓸 수 없을 때
+  }
+  listeners.forEach((onChange) => onChange());
+  return true;
+}
+
+// 고른 사진을 알맞은 크기로 줄여서, 저장할 수 있는 글자 형태로 바꿉니다.
+// (브라우저 저장 공간이 작아서, 큰 사진은 그대로 넣을 수 없습니다.)
+async function shrinkPicture(file: File) {
+  // 가로·세로 중 긴 쪽을 1280픽셀까지 줄입니다.
+  // 날짜마다 사진을 저장하므로, 저장 공간을 아끼려고 조금 작게 만듭니다.
+  const MAX = 1280;
+  const bitmap = await createImageBitmap(file);
+  const scale = Math.min(1, MAX / Math.max(bitmap.width, bitmap.height));
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.round(bitmap.width * scale);
+  canvas.height = Math.round(bitmap.height * scale);
+  canvas.getContext("2d")?.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+  bitmap.close();
+  return canvas.toDataURL("image/jpeg", 0.8);
+}
+
+// 화면이 브라우저에서 그려지는 중인지 알려 줍니다 (오늘 날짜, 달력에 필요).
+const subscribeNothing = () => () => {};
+function useIsBrowser() {
+  return useSyncExternalStore(
+    subscribeNothing,
+    () => true,
+    () => false,
+  );
+}
 
 export default function Home() {
+  // 저장된 글 목록을 읽어 옵니다. 저장된 내용이 바뀌면 화면도 다시 그려집니다.
+  const saved = useSyncExternalStore(subscribe, readSaved, () => null);
+  const entries = useMemo(() => parseEntries(saved), [saved]);
+
+  // 달력에서 누른 날짜 (null이면 아무 날도 안 누름 → 오늘)
+  const [selectedDay, setSelectedDay] = useState<string | null>(null);
+  const isBrowser = useIsBrowser();
+  // 지금 배경을 보여 줄 날짜: 달력에서 누른 날, 없으면 오늘
+  const shownDay = selectedDay ?? (isBrowser ? today() : null);
+
+  // 날짜별 배경 사진을 읽어 옵니다.
+  const savedBackgrounds = useSyncExternalStore(
+    subscribe,
+    readBackgrounds,
+    () => null,
+  );
+  const backgrounds = useMemo(
+    () => parseBackgrounds(savedBackgrounds),
+    [savedBackgrounds],
+  );
+  // 그 날짜의 배경 사진 (없으면 null → 기본 하늘 사진)
+  const background = shownDay ? (backgrounds[shownDay] ?? null) : null;
+  const [backgroundMessage, setBackgroundMessage] = useState("");
+
+  // 배경 사진이 바뀌면 페이지 바탕에 바로 적용합니다.
+  useEffect(() => {
+    document.body.style.backgroundImage = background
+      ? `url("${background}")`
+      : ""; // 빈 값이면 layout.tsx에 정한 기본 하늘 사진이 보입니다.
+  }, [background]);
+
+  // 달력에서 날짜를 누르거나 풀었을 때
+  function handleSelectDay(day: string | null) {
+    setSelectedDay(day);
+    setBackgroundMessage("");
+  }
+
+  // 사진 파일을 골랐을 때: 지금 보고 있는 날짜의 배경으로 저장합니다.
+  async function handlePickBackground(
+    event: React.ChangeEvent<HTMLInputElement>,
+  ) {
+    const file = event.target.files?.[0];
+    event.target.value = ""; // 같은 사진을 다시 골라도 반응하게 비워 둡니다.
+    if (!file || !shownDay) return;
+
+    setBackgroundMessage("사진을 바꾸는 중…");
+    try {
+      const picture = await shrinkPicture(file);
+      setBackgroundMessage(
+        saveBackgroundFor(shownDay, picture)
+          ? "배경을 바꿨습니다."
+          : "저장 공간이 부족합니다. 다른 날 배경을 몇 개 지워 보세요.",
+      );
+    } catch {
+      setBackgroundMessage("이 파일은 열 수 없습니다. 사진 파일을 골라 주세요.");
+    }
+  }
+
+  const [date, setDate] = useState("");
+  const [text, setText] = useState("");
+  const [source, setSource] = useState("");
+  const [isWriteOpen, setIsWriteOpen] = useState(true); // 끄적이기 칸이 펼쳐져 있는지
+  const [posterMessage, setPosterMessage] = useState("");
+
+  // 수정 중인 카드의 번호(없으면 null)와, 수정 칸에 적힌 값들
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editDate, setEditDate] = useState("");
+  const [editText, setEditText] = useState("");
+  const [editSource, setEditSource] = useState("");
+
+  // [목록에 추가] 버튼을 눌렀을 때 하는 일
+  function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault(); // 페이지가 새로 고쳐지지 않게 막습니다.
+
+    const newEntry: Entry = {
+      id: newId(),
+      date: date || today(), // 날짜를 비워 두면 오늘 날짜를 씁니다.
+      label: source.trim() || "출처 없음",
+      title: text.trim(),
+      memo: "",
+      isExample: false,
+    };
+
+    saveEntries([newEntry, ...entries]); // 새 카드를 맨 위에 넣고 저장합니다.
+
+    // 출처를 적었으면 그 제목으로 영화 포스터를 찾아 붙입니다.
+    const movieTitle = source.trim();
+    if (movieTitle) {
+      findPoster(newEntry.id, movieTitle);
+    } else {
+      setPosterMessage("");
+    }
+
+    // 다음 글을 적을 수 있게 빈칸을 비웁니다.
+    setDate("");
+    setText("");
+    setSource("");
+  }
+
+  // 서버 파일(app/api/poster/route.ts)에 영화 제목을 보내 포스터를 받아 옵니다.
+  async function findPoster(entryId: string, movieTitle: string) {
+    setPosterMessage(`「${movieTitle}」 포스터를 찾는 중…`);
+    try {
+      const response = await fetch(
+        `/api/poster?title=${encodeURIComponent(movieTitle)}`,
+      );
+      const data: { poster?: string | null; message?: string } =
+        await response.json();
+      if (!data.poster) {
+        setPosterMessage(data.message ?? "포스터를 찾지 못했어요.");
+        return;
+      }
+      // 기다리는 사이 목록이 바뀌었을 수 있어서, 저장된 최신 목록에 붙입니다.
+      const latest = parseEntries(readSaved());
+      saveEntries(
+        latest.map((entry) =>
+          entry.id === entryId ? { ...entry, poster: data.poster! } : entry,
+        ),
+      );
+      setPosterMessage(`「${movieTitle}」 포스터를 달력에 붙였습니다.`);
+    } catch {
+      setPosterMessage("포스터를 찾지 못했어요. 인터넷 연결을 확인해 주세요.");
+    }
+  }
+
+  // [삭제]를 한 번 누른 카드의 번호 (그 카드에 "정말 지울까요?"가 나옵니다)
+  const [deletingId, setDeletingId] = useState<string | null>(null);
+
+  // [지우기] 버튼: 그 카드만 빼고 목록을 다시 만들어 저장합니다.
+  function handleDelete(id: string) {
+    saveEntries(entries.filter((entry) => entry.id !== id));
+    setDeletingId(null);
+    if (editingId === id) setEditingId(null);
+  }
+
+  // [수정] 버튼: 그 카드의 지금 내용을 수정 칸에 채워 넣습니다.
+  function startEdit(entry: Entry) {
+    setEditingId(entry.id);
+    setEditDate(entry.date);
+    setEditText(entry.title);
+    setEditSource(entry.label === "출처 없음" ? "" : entry.label);
+  }
+
+  // [저장] 버튼: 고친 내용으로 그 카드만 바꿉니다.
+  function saveEdit(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    saveEntries(
+      entries.map((entry) =>
+        entry.id === editingId
+          ? {
+              ...entry,
+              date: editDate || today(),
+              title: editText.trim(),
+              label: editSource.trim() || "출처 없음",
+            }
+          : entry,
+      ),
+    );
+    setEditingId(null);
+  }
+
   return (
     <main className="mx-auto w-full max-w-xl px-4 py-10">
       <header>
         <h1 className="text-3xl font-bold tracking-tight">{siteTitle}</h1>
-        <p className="mt-2 text-stone-600">{siteDescription}</p>
       </header>
 
-      <section className="mt-8">
-        <div className="flex items-center justify-between gap-3">
-          <h2 className="text-lg font-semibold">최근 기록</h2>
-          <span className="shrink-0 rounded-full bg-amber-100 px-3 py-1 text-sm font-medium text-amber-900">
-            예시 데이터
-          </span>
+      {/* 날짜, 마음에 남은 글, 출처를 적고 목록에 추가하는 칸 */}
+      <form
+        onSubmit={handleSubmit}
+        className="mt-8 rounded-xl border border-stone-200 bg-white p-4"
+      >
+        {/* 제목을 누르면 적는 칸을 접거나 펼칩니다. 접어도 적던 글은 남아 있습니다. */}
+        <h2 className="text-lg font-semibold">
+          <button
+            type="button"
+            onClick={() => setIsWriteOpen(!isWriteOpen)}
+            aria-expanded={isWriteOpen}
+            aria-controls="write-fields"
+            className="flex w-full items-center justify-between rounded-md text-left hover:text-teal-800"
+          >
+            끄적이기
+            <span className="text-sm font-normal text-stone-500">
+              {isWriteOpen ? "접기 ▲" : "펼치기 ▼"}
+            </span>
+          </button>
+        </h2>
+
+        <div id="write-fields" hidden={!isWriteOpen}>
+          <label htmlFor="quote-date" className="mt-4 block text-sm font-medium">
+            날짜 <span className="text-stone-500">(비워 두면 오늘)</span>
+          </label>
+          <input
+            id="quote-date"
+            type="date"
+            value={date}
+            onChange={(event) => setDate(event.target.value)}
+            className="mt-1 w-full rounded-md border border-stone-300 px-3 py-2"
+          />
+
+          <label htmlFor="quote-text" className="mt-4 block text-sm font-medium">
+            글
+          </label>
+          <textarea
+            id="quote-text"
+            rows={4}
+            required
+            value={text}
+            onChange={(event) => setText(event.target.value)}
+            placeholder="마음에 남은 문장을 적어 보세요"
+            className="mt-1 w-full rounded-md border border-stone-300 px-3 py-2"
+          />
+
+          <label htmlFor="quote-source" className="mt-4 block text-sm font-medium">
+            출처
+          </label>
+          <input
+            id="quote-source"
+            type="text"
+            value={source}
+            onChange={(event) => setSource(event.target.value)}
+            className="mt-1 w-full rounded-md border border-stone-300 px-3 py-2"
+          />
+
+          <button
+            type="submit"
+            disabled={text.trim() === ""}
+            className="mt-4 w-full rounded-md bg-teal-700 px-4 py-2 font-semibold text-white hover:bg-teal-800 disabled:cursor-not-allowed disabled:bg-stone-300"
+          >
+            목록에 추가
+          </button>
+          <p role="status" className="mt-2 text-sm text-stone-600">
+            {posterMessage}
+          </p>
         </div>
+      </form>
+
+      <Calendar
+        entries={entries}
+        backgrounds={backgrounds}
+        selected={selectedDay}
+        onSelect={handleSelectDay}
+        picture={background ?? "/background.png"}
+        pictureDay={shownDay}
+      />
+
+      <section className="mt-8">
+        <h2 className="text-lg font-semibold">최근 기록</h2>
 
         <ul className="mt-4 space-y-3">
-          {sampleActivities.map((activity) => (
+          {entries.map((entry) => (
             <li
-              key={activity.id}
+              key={entry.id}
               className="rounded-xl border border-stone-200 bg-white p-4"
             >
-              <div className="flex flex-wrap items-center gap-2 text-sm text-stone-600">
-                <span className="rounded-md bg-teal-50 px-2 py-0.5 font-medium text-teal-800">
-                  {activity.category}
-                </span>
-                <time dateTime={activity.date}>{activity.date}</time>
-              </div>
-              <h3 className="mt-2 font-semibold">{activity.title}</h3>
-              <p className="mt-1 text-stone-600">{activity.memo}</p>
+              {editingId === entry.id ? (
+                // 수정하는 중: 카드 자리에 수정 칸을 보여 줍니다.
+                <form onSubmit={saveEdit}>
+                  <label
+                    htmlFor="edit-date"
+                    className="block text-sm font-medium"
+                  >
+                    날짜
+                  </label>
+                  <input
+                    id="edit-date"
+                    type="date"
+                    value={editDate}
+                    onChange={(event) => setEditDate(event.target.value)}
+                    className="mt-1 w-full rounded-md border border-stone-300 px-3 py-2"
+                  />
+
+                  <label
+                    htmlFor="edit-text"
+                    className="mt-3 block text-sm font-medium"
+                  >
+                    글
+                  </label>
+                  <textarea
+                    id="edit-text"
+                    rows={3}
+                    required
+                    value={editText}
+                    onChange={(event) => setEditText(event.target.value)}
+                    className="mt-1 w-full rounded-md border border-stone-300 px-3 py-2"
+                  />
+
+                  <label
+                    htmlFor="edit-source"
+                    className="mt-3 block text-sm font-medium"
+                  >
+                    출처
+                  </label>
+                  <input
+                    id="edit-source"
+                    type="text"
+                    value={editSource}
+                    onChange={(event) => setEditSource(event.target.value)}
+                    className="mt-1 w-full rounded-md border border-stone-300 px-3 py-2"
+                  />
+
+                  <div className="mt-3 flex gap-2">
+                    <button
+                      type="submit"
+                      disabled={editText.trim() === ""}
+                      className="rounded-md bg-teal-700 px-3 py-1.5 text-sm font-semibold text-white hover:bg-teal-800 disabled:cursor-not-allowed disabled:bg-stone-300"
+                    >
+                      저장
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setEditingId(null)}
+                      className="rounded-md border border-stone-300 px-3 py-1.5 text-sm hover:bg-stone-100"
+                    >
+                      취소
+                    </button>
+                  </div>
+                </form>
+              ) : (
+                // 평소: 카드 내용과 [수정] [삭제] 버튼을 보여 줍니다.
+                <>
+                  <div className="flex flex-wrap items-center gap-2 text-sm text-stone-600">
+                    <span className="rounded-md bg-teal-50 px-2 py-0.5 font-medium text-teal-800">
+                      {entry.label}
+                    </span>
+                    <time dateTime={entry.date}>{entry.date}</time>
+                    {entry.isExample && (
+                      <span className="rounded-full bg-amber-100 px-2 py-0.5 text-amber-900">
+                        예시
+                      </span>
+                    )}
+                  </div>
+                  <h3 className="mt-2 font-semibold whitespace-pre-line">
+                    {entry.title}
+                  </h3>
+                  {entry.memo && (
+                    <p className="mt-1 text-stone-600">{entry.memo}</p>
+                  )}
+
+                  {deletingId === entry.id ? (
+                    // [삭제]를 한 번 누른 뒤: 카드 안에서 한 번 더 확인합니다.
+                    <div className="mt-3 flex flex-wrap items-center gap-2">
+                      <p className="text-sm font-medium text-red-700">
+                        정말 지울까요?
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => handleDelete(entry.id)}
+                        className="rounded-md bg-red-700 px-3 py-1 text-sm font-semibold text-white hover:bg-red-800"
+                      >
+                        지우기
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setDeletingId(null)}
+                        className="rounded-md border border-stone-300 px-3 py-1 text-sm hover:bg-stone-100"
+                      >
+                        취소
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="mt-3 flex gap-2">
+                      <button
+                        type="button"
+                        onClick={() => startEdit(entry)}
+                        className="rounded-md border border-stone-300 px-3 py-1 text-sm hover:bg-stone-100"
+                      >
+                        수정
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setDeletingId(entry.id)}
+                        className="rounded-md border border-red-200 px-3 py-1 text-sm text-red-700 hover:bg-red-50"
+                      >
+                        삭제
+                      </button>
+                    </div>
+                  )}
+                </>
+              )}
             </li>
           ))}
         </ul>
       </section>
 
+      {/* 배경 사진을 내가 고른 사진으로 바꾸는 칸 */}
+      <section className="mt-8 rounded-lg border border-stone-200 bg-white/80 px-3 py-2 text-sm">
+        <div className="flex flex-wrap items-center gap-2">
+          {/* 어느 날짜의 배경인지 보여 줍니다. 달력에서 날짜를 누르면 바뀝니다. */}
+          <h2 className="font-semibold">
+            {shownDay
+              ? `${shownDay}${selectedDay ? "" : "(오늘)"} 배경`
+              : "배경 바꾸기"}
+          </h2>
+          {/* 진짜 파일 고르기 칸은 숨기고, 보기 좋은 버튼 모양 글자를 누르게 합니다. */}
+          <label className="cursor-pointer rounded-md bg-teal-700 px-2.5 py-1 text-white hover:bg-teal-800">
+            사진 고르기
+            <input
+              type="file"
+              accept="image/*"
+              onChange={handlePickBackground}
+              className="sr-only"
+            />
+          </label>
+          <button
+            type="button"
+            disabled={!background}
+            onClick={() => {
+              if (!shownDay) return;
+              saveBackgroundFor(shownDay, null);
+              setBackgroundMessage("기본 배경으로 돌렸습니다.");
+            }}
+            className="rounded-md border border-stone-300 px-2.5 py-1 hover:bg-stone-100 disabled:cursor-not-allowed disabled:text-stone-400 disabled:hover:bg-transparent"
+          >
+            기본 배경으로
+          </button>
+
+          {/* role="status": 화면 읽기 프로그램도 이 안내를 읽어 줍니다. */}
+          <p role="status" className="text-stone-600">
+            {backgroundMessage}
+          </p>
+        </div>
+      </section>
+
       <p className="mt-8 text-sm text-stone-600">
-        아직 기록을 추가하거나 저장할 수 없습니다. 위 세 건은 화면을 보여 주기
-        위한 예시입니다.
+        적은 글은 이 브라우저에 저장됩니다. 다른 컴퓨터나 다른 브라우저에서는
+        보이지 않습니다.
       </p>
     </main>
+  );
+}
+
+// ───── 달력 ─────
+// 한 달을 달력으로 보여 주고, 글을 적은 날과 배경 사진을 정해 둔 날에 점을 찍습니다.
+// 날짜를 누르면 그날 적은 글이 달력 아래에 나오고, 배경도 그날 배경으로 바뀝니다.
+
+const weekdays = ["일", "월", "화", "수", "목", "금", "토"];
+
+// 숫자 하나를 두 자리로 맞춥니다. 예: 5 → "05"
+function twoDigits(n: number) {
+  return String(n).padStart(2, "0");
+}
+
+function Calendar({
+  entries,
+  backgrounds,
+  selected,
+  onSelect,
+  picture,
+  pictureDay,
+}: {
+  entries: Entry[]; // 글 목록
+  backgrounds: Record<string, string>; // 날짜별 배경 사진
+  selected: string | null; // 누른 날짜
+  onSelect: (day: string | null) => void; // 날짜를 누르면 알려 줄 곳
+  picture: string; // 지금 보이는 배경 사진 (작게 보여 줄 그림)
+  pictureDay: string | null; // 그 사진의 날짜
+}) {
+  const isBrowser = useIsBrowser();
+  // 보고 있는 달 (null이면 이번 달)
+  const [view, setView] = useState<{ year: number; month: number } | null>(
+    null,
+  );
+
+  // 오늘 날짜는 브라우저에서만 정확히 알 수 있어서, 그 전에는 빈 상자를 보여 줍니다.
+  if (!isBrowser) {
+    return (
+      <section className="mt-8 h-96 rounded-xl border border-stone-200 bg-white" />
+    );
+  }
+
+  const now = new Date();
+  const year = view?.year ?? now.getFullYear();
+  const month = view?.month ?? now.getMonth(); // 0이 1월, 11이 12월
+  const todayText = today();
+
+  // 날짜마다 글이 몇 개인지 세고, 영화 포스터도 날짜별로 모읍니다.
+  const countByDate = new Map<string, number>();
+  const posterByDate = new Map<string, string>();
+  for (const entry of entries) {
+    countByDate.set(entry.date, (countByDate.get(entry.date) ?? 0) + 1);
+    // 그날 영화가 여러 편이면 맨 위(가장 최근에 적은) 글의 포스터를 씁니다.
+    if (entry.poster && !posterByDate.has(entry.date)) {
+      posterByDate.set(entry.date, entry.poster);
+    }
+  }
+
+  // 달력 칸 만들기: 1일 앞의 빈칸 + 1일부터 마지막 날까지
+  const firstWeekday = new Date(year, month, 1).getDay(); // 0이 일요일
+  const lastDay = new Date(year, month + 1, 0).getDate();
+  const cells: (number | null)[] = [
+    ...Array<null>(firstWeekday).fill(null),
+    ...Array.from({ length: lastDay }, (_, i) => i + 1),
+  ];
+
+  // 이전 달·다음 달로 옮기기
+  function moveMonth(step: number) {
+    const moved = new Date(year, month + step, 1);
+    setView({ year: moved.getFullYear(), month: moved.getMonth() });
+    onSelect(null);
+  }
+
+  const selectedEntries = selected
+    ? entries.filter((entry) => entry.date === selected)
+    : [];
+
+  return (
+    <section className="mt-8 rounded-xl border border-stone-200 bg-white p-4">
+      {/* 달력 제목(왼쪽)과 지금 배경 사진의 작은 그림(오른쪽).
+          그날 사진이 없으면 기본 하늘 사진입니다.
+          unoptimized: 내가 고른 사진을 그대로 보여 줍니다. */}
+      <div className="flex items-center justify-between gap-4">
+        <h2 className="text-lg font-semibold">달력</h2>
+        <Image
+          src={picture}
+          alt={pictureDay ? `${pictureDay} 배경 사진` : "배경 사진"}
+          width={64}
+          height={64}
+          unoptimized
+          className="size-16 shrink-0 rounded-lg border-2 border-white object-cover shadow-md"
+        />
+      </div>
+
+      <div className="mt-3 flex items-center justify-between">
+        <button
+          type="button"
+          onClick={() => moveMonth(-1)}
+          className="rounded-md border border-stone-300 px-3 py-1 text-sm hover:bg-stone-100"
+        >
+          ‹ 이전 달
+        </button>
+        <p className="font-semibold">
+          {year}년 {month + 1}월
+        </p>
+        <button
+          type="button"
+          onClick={() => moveMonth(1)}
+          className="rounded-md border border-stone-300 px-3 py-1 text-sm hover:bg-stone-100"
+        >
+          다음 달 ›
+        </button>
+      </div>
+
+      <div className="mt-3 grid grid-cols-7 gap-1 text-center text-sm">
+        {weekdays.map((day) => (
+          <div key={day} className="py-1 font-medium text-stone-500">
+            {day}
+          </div>
+        ))}
+
+        {cells.map((day, index) => {
+          if (day === null) return <div key={`blank-${index}`} />;
+
+          const dateText = `${year}-${twoDigits(month + 1)}-${twoDigits(day)}`;
+          const count = countByDate.get(dateText) ?? 0;
+          const isSelected = dateText === selected;
+          const isToday = dateText === todayText;
+          // 직접 고른 배경 사진이 먼저, 없으면 그날 본 영화 포스터
+          const dayPicture =
+            backgrounds[dateText] ?? posterByDate.get(dateText);
+          const hasBackground = backgrounds[dateText] !== undefined;
+          const hasPicture = dayPicture !== undefined;
+
+          return (
+            <button
+              key={dateText}
+              type="button"
+              onClick={() => onSelect(isSelected ? null : dateText)}
+              aria-label={`${month + 1}월 ${day}일, 글 ${count}개${
+                hasBackground
+                  ? ", 배경 사진 있음"
+                  : hasPicture
+                    ? ", 영화 포스터 있음"
+                    : ""
+              }`}
+              aria-pressed={isSelected}
+              className={`flex h-16 flex-col items-center justify-center rounded-md ${
+                isSelected
+                  ? "bg-teal-700 text-white"
+                  : isToday
+                    ? "border border-teal-700"
+                    : "hover:bg-stone-100"
+              }`}
+            >
+              {day}
+              {/* 초록 점: 글이 있는 날 / 작은 사진: 배경 사진이나 영화 포스터가 있는 날 */}
+              <span className="mt-0.5 flex h-6 items-center gap-0.5">
+                {count > 0 && (
+                  <span
+                    className={`h-1.5 w-1.5 rounded-full ${
+                      isSelected ? "bg-white" : "bg-teal-700"
+                    }`}
+                  />
+                )}
+                {hasPicture && (
+                  <Image
+                    src={dayPicture}
+                    alt=""
+                    width={24}
+                    height={24}
+                    unoptimized
+                    className="size-6 rounded object-cover"
+                  />
+                )}
+              </span>
+            </button>
+          );
+        })}
+      </div>
+
+      {selected && (
+        <div className="mt-4 border-t border-stone-200 pt-3">
+          <p className="text-sm font-medium">{selected}에 적은 글</p>
+          {selectedEntries.length === 0 ? (
+            <p className="mt-1 text-sm text-stone-500">이날은 적은 글이 없습니다.</p>
+          ) : (
+            <ul className="mt-2 space-y-2">
+              {selectedEntries.map((entry) => (
+                <li key={entry.id} className="rounded-md bg-stone-50 p-3">
+                  <p className="font-semibold whitespace-pre-line">
+                    {entry.title}
+                  </p>
+                  <p className="mt-1 text-sm text-stone-600">{entry.label}</p>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
+    </section>
   );
 }
