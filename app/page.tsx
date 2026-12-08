@@ -170,8 +170,9 @@ function saveDefaultColor(value: string) {
 
 // 고른 사진을 알맞은 크기로 줄여서, 저장할 수 있는 글자 형태로 바꿉니다.
 // (브라우저 저장 공간이 작아서, 큰 사진은 그대로 넣을 수 없습니다.)
-// MAX: 가로·세로 중 긴 쪽을 몇 픽셀까지 줄일지 (배경은 1280, 글 사진은 480)
-async function shrinkPicture(file: File, MAX = 1280) {
+// MAX: 가로·세로 중 긴 쪽을 몇 픽셀까지 줄일지 (고화질: 배경은 2560, 글 사진은 1280)
+// JPEG 화질 0.92: 1에 가까울수록 선명하고, 대신 저장 공간을 더 씁니다.
+async function shrinkPicture(file: File, MAX = 2560) {
   const bitmap = await createImageBitmap(file);
   const scale = Math.min(1, MAX / Math.max(bitmap.width, bitmap.height));
   const canvas = document.createElement("canvas");
@@ -179,7 +180,59 @@ async function shrinkPicture(file: File, MAX = 1280) {
   canvas.height = Math.round(bitmap.height * scale);
   canvas.getContext("2d")?.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
   bitmap.close();
-  return canvas.toDataURL("image/jpeg", 0.8);
+  return canvas.toDataURL("image/jpeg", 0.92);
+}
+
+// 움짤(GIF)은 줄이면 움직임이 사라져서, 줄이지 않고 그대로 저장합니다.
+// 대신 브라우저 저장 공간(약 5MB)이 작아서 2MB까지만 받습니다.
+const GIF_MAX_BYTES = 2 * 1024 * 1024;
+
+// 파일을 그대로 저장할 수 있는 글자 형태(data URL)로 바꿉니다.
+function readAsDataUrl(file: File) {
+  return new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result));
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(file);
+  });
+}
+
+// ───── 배경 밝기 재기 (제목 글자색을 정하려고) ─────
+// 밝기는 0(아주 어두움)~255(아주 밝음)입니다. 이 값보다 어두우면 제목을 흰색으로 씁니다.
+const DARK_LIMIT = 140;
+
+// 색 값("#fef9c3")의 밝기. 사람 눈은 초록을 더 밝게 느껴서 색마다 무게를 다르게 줍니다.
+function colorBrightness(hex: string) {
+  const r = parseInt(hex.slice(1, 3), 16);
+  const g = parseInt(hex.slice(3, 5), 16);
+  const b = parseInt(hex.slice(5, 7), 16);
+  return 0.299 * r + 0.587 * g + 0.114 * b;
+}
+
+// 사진의 위쪽(제목이 놓이는 부분) 평균 밝기를 잽니다.
+// 사진을 아주 작게(32×32) 그려 놓고 픽셀 색을 평균 냅니다.
+function measureTopBrightness(src: string) {
+  return new Promise<number>((resolve, reject) => {
+    const img = new window.Image();
+    img.onload = () => {
+      const size = 32;
+      const canvas = document.createElement("canvas");
+      canvas.width = size;
+      canvas.height = size;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) return reject(new Error("canvas"));
+      ctx.drawImage(img, 0, 0, size, size);
+      // 위쪽 3분의 1만 봅니다.
+      const { data } = ctx.getImageData(0, 0, size, Math.round(size / 3));
+      let total = 0;
+      for (let i = 0; i < data.length; i += 4) {
+        total += 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
+      }
+      resolve(total / (data.length / 4));
+    };
+    img.onerror = reject;
+    img.src = src;
+  });
 }
 
 // 화면이 브라우저에서 그려지는 중인지 알려 줍니다 (오늘 날짜, 달력에 필요).
@@ -216,6 +269,15 @@ export default function Home() {
   // 그 날짜의 배경 사진 (없으면 null → 기본 하늘 사진)
   const background = shownDay ? (backgrounds[shownDay] ?? null) : null;
   const [backgroundMessage, setBackgroundMessage] = useState("");
+  // 바로 전 배경을 기억해 둡니다. [이전 배경으로]를 누르면 되돌립니다.
+  // { 날짜, 그 전 사진(null이면 기본 배경) }. 새로 고침하면 잊어버립니다.
+  const [previousBackground, setPreviousBackground] = useState<{
+    day: string;
+    picture: string | null;
+  } | null>(null);
+  // 지금 보는 날짜에 되돌릴 배경이 있는지
+  const canUndoBackground =
+    previousBackground !== null && previousBackground.day === shownDay;
   const [isColorOpen, setIsColorOpen] = useState(false); // 기본 배경 색 칸이 펼쳐져 있는지
   // 기본 배경 색 (화면을 그리기 전에는 흰색)
   const defaultColor = useSyncExternalStore(
@@ -233,8 +295,32 @@ export default function Home() {
   useEffect(() => {
     document.body.style.backgroundImage = background
       ? `url("${background}")`
-      : ""; // 빈 값이면 layout.tsx에 정한 기본 하늘 사진이 보입니다.
+      : ""; // 빈 값이면 기본 배경 색이 보입니다.
   }, [background]);
+
+  // 배경 사진의 밝기를 재서 기억해 둡니다. { 사진, 어두운지 }
+  const [measured, setMeasured] = useState<{ src: string; dark: boolean } | null>(
+    null,
+  );
+  useEffect(() => {
+    if (!background) return;
+    let cancelled = false; // 재는 사이 사진이 바뀌면 옛 결과는 버립니다.
+    measureTopBrightness(background)
+      .then((brightness) => {
+        if (!cancelled) {
+          setMeasured({ src: background, dark: brightness < DARK_LIMIT });
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [background]);
+
+  // 제목을 흰 글자로 쓸지: 사진이 있으면 잰 밝기로, 없으면 기본 배경 색의 밝기로 정합니다.
+  const isDarkBackground = background
+    ? measured?.src === background && measured.dark
+    : colorBrightness(defaultColor) < DARK_LIMIT;
 
   // 달력에서 날짜를 누르거나 풀었을 때
   function handleSelectDay(day: string | null) {
@@ -250,14 +336,30 @@ export default function Home() {
     event.target.value = ""; // 같은 사진을 다시 골라도 반응하게 비워 둡니다.
     if (!file || !shownDay) return;
 
+    const isGif = file.type === "image/gif";
+    if (isGif && file.size > GIF_MAX_BYTES) {
+      const sizeMb = (file.size / 1024 / 1024).toFixed(1);
+      setBackgroundMessage(
+        `움짤이 너무 커요(${sizeMb}MB). 2MB보다 작은 움짤을 골라 주세요.`,
+      );
+      return;
+    }
+
     setBackgroundMessage("사진을 바꾸는 중…");
     try {
-      const picture = await shrinkPicture(file);
-      setBackgroundMessage(
-        saveBackgroundFor(shownDay, picture)
-          ? "배경을 바꿨습니다."
-          : "저장 공간이 부족합니다. 다른 날 배경을 몇 개 지워 보세요.",
-      );
+      // 움짤은 그대로(움직이게), 보통 사진은 작게 줄여서 저장합니다.
+      const picture = isGif
+        ? await readAsDataUrl(file)
+        : await shrinkPicture(file);
+      if (saveBackgroundFor(shownDay, picture)) {
+        // 바꾸기 전 배경을 기억해 둡니다 (이전 배경으로 되돌릴 수 있게).
+        setPreviousBackground({ day: shownDay, picture: background });
+        setBackgroundMessage("배경을 바꿨습니다.");
+      } else {
+        setBackgroundMessage(
+          "저장 공간이 부족합니다. 다른 날 배경을 몇 개 지워 보세요.",
+        );
+      }
     } catch {
       setBackgroundMessage("이 파일은 열 수 없습니다. 사진 파일을 골라 주세요.");
     }
@@ -266,6 +368,9 @@ export default function Home() {
   const [date, setDate] = useState("");
   const [text, setText] = useState("");
   const [isWriteOpen, setIsWriteOpen] = useState(true); // 끄적이기 칸이 펼쳐져 있는지
+  const [isListOpen, setIsListOpen] = useState(true); // 최근 기록이 펼쳐져 있는지
+  // 배경만 보기: 켜면 화면의 상자들을 모두 숨기고 배경만 보여 줍니다.
+  const [isBackgroundOnly, setIsBackgroundOnly] = useState(false);
   const [formMessage, setFormMessage] = useState("");
   const [photo, setPhoto] = useState<string | null>(null); // 글과 함께 고른 사진
 
@@ -312,7 +417,7 @@ export default function Home() {
     event.target.value = ""; // 같은 사진을 다시 골라도 반응하게 비워 둡니다.
     if (!file) return;
     try {
-      setPhoto(await shrinkPicture(file, 480));
+      setPhoto(await shrinkPicture(file, 1280));
       setFormMessage("");
     } catch {
       setFormMessage("이 파일은 열 수 없습니다. 사진 파일을 골라 주세요.");
@@ -327,6 +432,17 @@ export default function Home() {
     saveEntries(entries.filter((entry) => entry.id !== id));
     setDeletingId(null);
     if (editingId === id) setEditingId(null);
+  }
+
+  // [모두 삭제]를 한 번 눌렀는지 (누르면 "정말 모두 지울까요?"가 나옵니다)
+  const [isDeletingAll, setIsDeletingAll] = useState(false);
+
+  // [모두 지우기] 버튼: 최근 기록을 전부 지웁니다. 예시 기록도 다시 나오지 않습니다.
+  function handleDeleteAll() {
+    saveEntries([]);
+    setIsDeletingAll(false);
+    setDeletingId(null);
+    setEditingId(null);
   }
 
   // [수정] 버튼: 그 카드의 지금 내용을 수정 칸에 채워 넣습니다.
@@ -356,12 +472,31 @@ export default function Home() {
   }
 
   return (
-    <main className="mx-auto w-full max-w-xl px-4 py-10">
-      <header>
-        <h1 className="text-3xl font-bold tracking-tight">{siteTitle}</h1>
+    <>
+    {/* hidden: 배경만 보기를 켜면 이 안의 내용을 모두 숨깁니다. 적던 글은 지워지지 않습니다. */}
+    <main hidden={isBackgroundOnly} className="mx-auto w-full max-w-xl px-4 py-10">
+      {/* 제목, 오른쪽 끝에 [배경만 보기] */}
+      <header className="flex items-center gap-3">
+        {/* 어두운 배경이면 흰 글자(그림자로 더 또렷하게), 밝은 배경이면 검은 글자 */}
+        <h1
+          className={`text-3xl font-bold tracking-tight ${
+            isDarkBackground
+              ? "text-white [text-shadow:0_1px_4px_rgb(0_0_0/0.6)]"
+              : "text-black"
+          }`}
+        >
+          {siteTitle}
+        </h1>
+        <button
+          type="button"
+          onClick={() => setIsBackgroundOnly(true)}
+          className="ml-auto shrink-0 rounded-md border border-stone-300 bg-white/80 px-3 py-1.5 text-sm hover:bg-white"
+        >
+          배경만 보기
+        </button>
       </header>
 
-      {/* 날짜, 마음에 남은 글, 출처를 적고 목록에 추가하는 칸 */}
+      {/* 날짜, 끄적끄적, 사진을 넣고 목록에 추가하는 칸 */}
       <form
         onSubmit={handleSubmit}
         className="mt-8 rounded-xl border border-stone-200 bg-white p-4"
@@ -395,7 +530,7 @@ export default function Home() {
           />
 
           <label htmlFor="quote-text" className="mt-4 block text-sm font-medium">
-            글
+            끄적끄적
           </label>
           <textarea
             id="quote-text"
@@ -455,18 +590,65 @@ export default function Home() {
 
       <Calendar
         entries={entries}
-        backgrounds={backgrounds}
         selected={selectedDay}
         onSelect={handleSelectDay}
-        picture={background}
         defaultColor={defaultColor}
         pictureDay={shownDay}
       />
 
       <section className="mt-8">
-        <h2 className="text-lg font-semibold">최근 기록</h2>
+        {/* 제목을 누르면 최근 기록을 접거나 펼칩니다. */}
+        <h2 className="text-lg font-semibold">
+          <button
+            type="button"
+            onClick={() => setIsListOpen(!isListOpen)}
+            aria-expanded={isListOpen}
+            aria-controls="recent-list"
+            className="flex w-full items-center justify-between rounded-md text-left hover:text-teal-800"
+          >
+            최근 기록
+            <span className="text-sm font-normal text-stone-500">
+              {isListOpen ? "접기 ▲" : "펼치기 ▼"}
+            </span>
+          </button>
+        </h2>
 
-        <ul className="mt-4 space-y-3">
+        {/* 모두 삭제: 한 번 누르면 확인을 묻고, [모두 지우기]를 눌러야 지워집니다. */}
+        {isListOpen && entries.length > 0 && (
+          <div className="mt-3 flex flex-wrap items-center justify-end gap-2 text-sm">
+            {isDeletingAll ? (
+              <>
+                <p className="font-medium text-red-700">
+                  기록 {entries.length}개를 정말 모두 지울까요? 되돌릴 수 없습니다.
+                </p>
+                <button
+                  type="button"
+                  onClick={handleDeleteAll}
+                  className="rounded-md bg-red-700 px-3 py-1.5 font-semibold text-white hover:bg-red-800"
+                >
+                  모두 지우기
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setIsDeletingAll(false)}
+                  className="rounded-md border border-stone-300 bg-white px-3 py-1.5 hover:bg-stone-100"
+                >
+                  취소
+                </button>
+              </>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setIsDeletingAll(true)}
+                className="rounded-md border border-red-300 bg-white px-3 py-1.5 text-red-700 hover:bg-red-50"
+              >
+                모두 삭제
+              </button>
+            )}
+          </div>
+        )}
+
+        <ul id="recent-list" hidden={!isListOpen} className="mt-4 space-y-3">
           {entries.map((entry) => (
             <li
               key={entry.id}
@@ -493,7 +675,7 @@ export default function Home() {
                     htmlFor="edit-text"
                     className="mt-3 block text-sm font-medium"
                   >
-                    글
+                    끄적끄적
                   </label>
                   <textarea
                     id="edit-text"
@@ -642,12 +824,33 @@ export default function Home() {
             disabled={!background}
             onClick={() => {
               if (!shownDay) return;
+              // 지우기 전 사진을 기억해 둡니다 (이전 배경으로 되돌릴 수 있게).
+              setPreviousBackground({ day: shownDay, picture: background });
               saveBackgroundFor(shownDay, null);
               setBackgroundMessage("기본 배경으로 돌렸습니다.");
             }}
             className="rounded-md border border-stone-300 px-2.5 py-1 hover:bg-stone-100 disabled:cursor-not-allowed disabled:text-stone-400 disabled:hover:bg-transparent"
           >
             기본 배경으로
+          </button>
+          {/* 이전 배경으로: 바로 전에 바꾸거나 지운 배경을 되돌립니다. */}
+          <button
+            type="button"
+            disabled={!canUndoBackground}
+            onClick={() => {
+              if (!previousBackground || !shownDay) return;
+              // 지금 배경과 이전 배경을 맞바꿔서, 한 번 더 누르면 다시 돌아옵니다.
+              const now = background;
+              if (saveBackgroundFor(shownDay, previousBackground.picture)) {
+                setPreviousBackground({ day: shownDay, picture: now });
+                setBackgroundMessage("이전 배경으로 돌렸습니다.");
+              } else {
+                setBackgroundMessage("저장 공간이 부족해 되돌리지 못했습니다.");
+              }
+            }}
+            className="rounded-md border border-stone-300 px-2.5 py-1 hover:bg-stone-100 disabled:cursor-not-allowed disabled:text-stone-400 disabled:hover:bg-transparent"
+          >
+            이전 배경으로
           </button>
 
           {/* role="status": 화면 읽기 프로그램도 이 안내를 읽어 줍니다. */}
@@ -691,6 +894,18 @@ export default function Home() {
         </div>
       </section>
     </main>
+
+    {/* 배경만 보는 중: 오른쪽 아래의 [돌아가기]를 누르면 원래 화면으로 돌아옵니다. */}
+    {isBackgroundOnly && (
+      <button
+        type="button"
+        onClick={() => setIsBackgroundOnly(false)}
+        className="fixed right-4 bottom-4 rounded-full border border-stone-300 bg-white/90 px-4 py-2 text-sm font-semibold shadow-md hover:bg-white"
+      >
+        돌아가기
+      </button>
+    )}
+    </>
   );
 }
 
@@ -707,18 +922,14 @@ function twoDigits(n: number) {
 
 function Calendar({
   entries,
-  backgrounds,
   selected,
   onSelect,
-  picture,
   pictureDay,
   defaultColor,
 }: {
   entries: Entry[]; // 글 목록
-  backgrounds: Record<string, string>; // 날짜별 배경 사진
   selected: string | null; // 누른 날짜
   onSelect: (day: string | null) => void; // 날짜를 누르면 알려 줄 곳
-  picture: string | null; // 지금 보이는 배경 사진 (없으면 null → 흰 네모)
   pictureDay: string | null; // 그 사진의 날짜
   defaultColor: string; // 기본 배경 색 (사진이 없을 때 네모 색)
 }) {
@@ -771,13 +982,11 @@ function Calendar({
     onSelect(null);
   }
 
-  // 달력 제목 옆 작은 그림: 그 날짜 칸에 뜨는 사진과 같은 순서로 고릅니다.
-  // (배경 사진 → 글에 붙인 사진 → 영화 포스터, 다 없으면 기본 배경 색 네모)
-  const headerPicture =
-    picture ??
-    (pictureDay
-      ? (photoByDate.get(pictureDay) ?? posterByDate.get(pictureDay) ?? null)
-      : null);
+  // 달력 사진은 배경 사진과 따로입니다. 글에 붙인 사진(없으면 영화 포스터)만 씁니다.
+  // 달력 제목 옆 작은 그림: 그 날짜 칸에 뜨는 사진과 같습니다. 없으면 기본 배경 색 네모.
+  const headerPicture = pictureDay
+    ? (photoByDate.get(pictureDay) ?? posterByDate.get(pictureDay) ?? null)
+    : null;
 
   const selectedEntries = selected
     ? entries.filter((entry) => entry.date === selected)
@@ -785,15 +994,17 @@ function Calendar({
 
   return (
     <section className="mt-8 rounded-xl border border-black bg-white p-4">
-      {/* 달력 제목(왼쪽)과 지금 배경 사진의 작은 그림(오른쪽).
-          그날 날짜 칸에 뜨는 사진과 같은 사진입니다. 없으면 기본 배경 색 네모입니다.
+      {/* 달력 제목(가운데)과 그날 달력 사진의 작은 그림(오른쪽).
           unoptimized: 내가 고른 사진을 그대로 보여 줍니다. */}
-      <div className="flex items-center justify-between gap-4">
-        <h2 className="text-lg font-semibold">달력</h2>
+      {/* 세 칸으로 나눕니다: 왼쪽 빈칸 | 가운데 「달력」 | 오른쪽 작은 그림.
+          왼쪽 빈칸이 오른쪽 그림과 같은 너비라서 「달력」이 정확히 가운데에 옵니다. */}
+      <div className="grid grid-cols-[4rem_1fr_4rem] items-center gap-4">
+        <div aria-hidden="true" />
+        <h2 className="text-center text-lg font-semibold">달력</h2>
         {headerPicture ? (
           <Image
             src={headerPicture}
-            alt={pictureDay ? `${pictureDay} 배경 사진` : "배경 사진"}
+            alt={pictureDay ? `${pictureDay} 사진` : "사진"}
             width={64}
             height={64}
             unoptimized
@@ -843,12 +1054,9 @@ function Calendar({
           const count = countByDate.get(dateText) ?? 0;
           const isSelected = dateText === selected;
           const isToday = dateText === todayText;
-          // 보여 줄 순서: 배경 사진 → 글에 붙인 사진 → 영화 포스터
+          // 달력 칸 사진: 글에 붙인 사진 → 영화 포스터 (배경 사진은 쓰지 않습니다)
           const dayPicture =
-            backgrounds[dateText] ??
-            photoByDate.get(dateText) ??
-            posterByDate.get(dateText);
-          const hasBackground = backgrounds[dateText] !== undefined;
+            photoByDate.get(dateText) ?? posterByDate.get(dateText);
           const hasPicture = dayPicture !== undefined;
 
           return (
@@ -857,23 +1065,21 @@ function Calendar({
               type="button"
               onClick={() => onSelect(isSelected ? null : dateText)}
               aria-label={`${month + 1}월 ${day}일, 글 ${count}개${
-                hasBackground
-                  ? ", 배경 사진 있음"
-                  : hasPicture
-                    ? ", 사진 있음"
-                    : ""
+                hasPicture ? ", 사진 있음" : ""
               }`}
               aria-pressed={isSelected}
-              className={`flex h-16 flex-col items-center justify-center rounded-md ${
+              // 모든 칸에 같은 두께(1px)의 테두리를 그려 크기가 똑같아 보이게 합니다.
+              // 오늘은 테두리 색을 진하게 하고 ring(바깥 선)을 하나 더 그립니다. ring은 칸 크기를 바꾸지 않습니다.
+              className={`flex h-16 flex-col items-center justify-center rounded-md border ${
                 isSelected
-                  ? "bg-teal-700 text-white"
+                  ? "border-teal-700 bg-teal-700 text-white"
                   : isToday
-                    ? "border border-teal-700"
-                    : "hover:bg-stone-100"
+                    ? "border-teal-700 ring-1 ring-teal-700"
+                    : "border-stone-200 hover:bg-stone-100"
               }`}
             >
               {day}
-              {/* 작은 사진: 배경 사진, 글에 붙인 사진, 영화 포스터가 있는 날 */}
+              {/* 작은 사진: 글에 붙인 사진이나 영화 포스터가 있는 날 (배경 사진과는 따로) */}
               <span className="mt-0.5 flex h-6 items-center">
                 {hasPicture && (
                   <Image
