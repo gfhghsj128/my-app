@@ -466,7 +466,7 @@ export default function Home() {
     <>
     {/* hidden: 배경만 보기를 켜면 이 안의 내용을 모두 숨깁니다. 적던 글은 지워지지 않습니다. */}
     <main hidden={isBackgroundOnly} className="mx-auto w-full max-w-xl px-4 py-10">
-      {/* 제목, 오른쪽 끝에 [배경만 보기] */}
+      {/* 제목 (배경만 보려면 캐릭터를 두 번 누릅니다) */}
       <header className="flex items-center gap-3">
         {/* 어두운 배경이면 흰 글자(그림자로 더 또렷하게), 밝은 배경이면 검은 글자 */}
         <h1
@@ -478,20 +478,25 @@ export default function Home() {
         >
           {siteTitle}
         </h1>
-        <button
-          type="button"
-          onClick={() => setIsBackgroundOnly(true)}
-          className="ml-auto shrink-0 rounded-md border border-stone-300 bg-white/80 px-3 py-1.5 text-sm hover:bg-white"
-        >
-          배경만 보기
-        </button>
       </header>
 
       {/* 날짜, 끄적끄적, 사진을 넣고 목록에 추가하는 칸 */}
       <form
         onSubmit={handleSubmit}
-        className="mt-8 rounded-xl border border-stone-200 bg-white p-4"
+        className="relative mt-16 rounded-xl border border-stone-200 bg-white p-4"
       >
+        {/* 상자 윗선에 앉아 다리를 상자 안으로 늘어뜨린 한줄이.
+            엉덩이(그림의 세로 78 지점)가 윗선에 닿도록 위로 60px 올립니다.
+            눌리지 않게 해서 단추를 가리지 않습니다. */}
+        <div className="absolute right-24 -top-[60px]">
+          <GreetingFriend
+            name="한줄이"
+            message="안녕! 오늘은 어떤 한 줄을 남길까?"
+            onDoubleClick={() => setIsBackgroundOnly(true)}
+          >
+            <HanjulFriend />
+          </GreetingFriend>
+        </div>
         {/* 제목을 누르면 적는 칸을 접거나 펼칩니다. 접어도 적던 글은 남아 있습니다. */}
         <h2 className="text-lg font-semibold">
           <button
@@ -585,6 +590,7 @@ export default function Home() {
         onSelect={handleSelectDay}
         defaultColor={defaultColor}
         pictureDay={shownDay}
+        onShowBackground={() => setIsBackgroundOnly(true)}
       />
 
       <section className="mt-8">
@@ -906,29 +912,238 @@ function twoDigits(n: number) {
   return String(n).padStart(2, "0");
 }
 
+// 캐릭터를 누르면 인사하게 해 주는 껍데기.
+// 한 번 누르면 2.5초 동안 머리 위에 말풍선이 뜨고, 캐릭터가 통통 뜁니다.
+// 두 번 누르면 배경만 보기로 바뀝니다.
+function GreetingFriend({
+  name,
+  message,
+  onDoubleClick,
+  children,
+}: {
+  name: string; // 캐릭터 이름 (화면 읽기 프로그램용)
+  message: string; // 말풍선에 보일 인사말
+  onDoubleClick: () => void; // 두 번 누르면 할 일 (배경만 보기)
+  children: React.ReactNode; // 캐릭터 그림
+}) {
+  const [isGreeting, setIsGreeting] = useState(false);
+  const [timer, setTimer] = useState<ReturnType<typeof setTimeout> | null>(
+    null,
+  );
+
+  function greet() {
+    if (timer) clearTimeout(timer); // 여러 번 눌러도 2.5초를 새로 셉니다.
+    setIsGreeting(true);
+    setTimer(setTimeout(() => setIsGreeting(false), 2500));
+  }
+
+  return (
+    <div className="relative">
+      {isGreeting && (
+        // 말풍선: 캐릭터 머리 위 가운데. role="status"라서 화면 읽기 프로그램도 읽어 줍니다.
+        <p
+          role="status"
+          className="absolute bottom-full left-1/2 mb-1 w-max max-w-48 -translate-x-1/2 rounded-xl border-2 border-stone-900 bg-white px-3 py-1.5 text-center text-sm font-semibold shadow-md"
+        >
+          {message}
+          {/* 말풍선 꼬리 */}
+          <span className="absolute top-full left-1/2 size-2.5 -translate-x-1/2 -translate-y-1/2 rotate-45 border-r-2 border-b-2 border-stone-900 bg-white" />
+        </p>
+      )}
+      <button
+        type="button"
+        onClick={greet}
+        // 두 번 누르면(휴대폰은 두 번 톡톡) 배경만 보기로 바뀝니다.
+        onDoubleClick={() => {
+          if (timer) clearTimeout(timer);
+          setIsGreeting(false);
+          onDoubleClick();
+        }}
+        aria-label={`${name}에게 인사하기 (두 번 누르면 배경만 보기)`}
+        className={`block cursor-pointer touch-manipulation rounded-lg ${isGreeting ? "animate-bounce" : ""}`}
+      >
+        {children}
+      </button>
+    </div>
+  );
+}
+
+// 이 앱의 캐릭터 「한줄이」 — 단발머리 아이. 그림 파일 없이 SVG(선과 도형으로 그리는 그림)로 직접 그립니다.
+// 굵고 둥근 테두리, 콩알 눈, 볼터치, 웃는 입으로 귀엽게 그렸습니다.
+// 상자 윗선에 걸터앉아 다리를 늘어뜨리고, 오른손을 흔듭니다.
+// 배경을 칠하지 않아서 어떤 배경 위에서도 한줄이만 보입니다(투명 배경).
+function HanjulFriend() {
+  const line = "#1c1917"; // 굵은 테두리 선 색 (거의 검정)
+  const skin = "#ffe0c7"; // 피부색
+  return (
+    <svg
+      viewBox="0 0 100 104"
+      role="img"
+      aria-label="한줄이"
+      className="h-20 w-auto"
+    >
+      {/* 다리 두 개 (상자 안쪽으로 늘어뜨림), 흰 양말과 빨간 신발 */}
+      <rect x="37" y="74" width="9" height="20" rx="4" fill={skin} stroke={line} strokeWidth="2.5" />
+      <rect x="54" y="74" width="9" height="18" rx="4" fill={skin} stroke={line} strokeWidth="2.5" />
+      <rect x="37" y="86" width="9" height="6" fill="#ffffff" stroke={line} strokeWidth="2" />
+      <rect x="54" y="84" width="9" height="6" fill="#ffffff" stroke={line} strokeWidth="2" />
+      <ellipse cx="42" cy="96" rx="7" ry="4.5" fill="#ef4444" stroke={line} strokeWidth="2.5" />
+      <ellipse cx="59" cy="94" rx="7" ry="4.5" fill="#ef4444" stroke={line} strokeWidth="2.5" />
+
+      {/* 왼팔 (몸 옆에 내림) */}
+      <path d="M34 56 Q24 62 24 72" fill="none" stroke={line} strokeWidth="9" strokeLinecap="round" />
+      <path d="M34 56 Q24 62 24 72" fill="none" stroke="#5eead4" strokeWidth="5" strokeLinecap="round" />
+      <circle cx="24" cy="73" r="4.5" fill={skin} stroke={line} strokeWidth="2.5" />
+      {/* 오른팔 (위로 들어 손 흔들기) */}
+      <path d="M66 56 Q76 50 80 38" fill="none" stroke={line} strokeWidth="9" strokeLinecap="round" />
+      <path d="M66 56 Q76 50 80 38" fill="none" stroke="#5eead4" strokeWidth="5" strokeLinecap="round" />
+      <circle cx="81" cy="34" r="5" fill={skin} stroke={line} strokeWidth="2.5" />
+      {/* 흔드는 손 옆 작은 선 두 개 */}
+      <path d="M89 28 L93 25 M90 36 L95 36" stroke={line} strokeWidth="2" strokeLinecap="round" />
+
+      {/* 반바지 (남색) */}
+      <path d="M34 68 L66 68 L66 78 L34 78 Z" fill="#1e3a8a" stroke={line} strokeWidth="2.5" strokeLinejoin="round" />
+      {/* 티셔츠 (민트색) */}
+      <path
+        d="M36 52 Q50 48 64 52 L67 70 Q50 73 33 70 Z"
+        fill="#5eead4"
+        stroke={line}
+        strokeWidth="3"
+        strokeLinejoin="round"
+      />
+      {/* 티셔츠 가운데 노란 연필 무늬 */}
+      <path d="M47 58 L53 58 L53 64 L50 67 L47 64 Z" fill="#fde047" stroke={line} strokeWidth="1.5" strokeLinejoin="round" />
+
+      {/* 뒷머리 (단발, 진한 갈색) */}
+      <path
+        d="M24 30 Q24 8 50 8 Q76 8 76 30 L77 46 Q70 50 66 44 L34 44 Q30 50 23 46 Z"
+        fill="#4a2c1d"
+        stroke={line}
+        strokeWidth="3"
+        strokeLinejoin="round"
+      />
+      {/* 얼굴 */}
+      <circle cx="50" cy="30" r="19" fill={skin} stroke={line} strokeWidth="3" />
+      {/* 앞머리 */}
+      <path
+        d="M30 28 Q32 12 50 11 Q68 12 70 28 Q62 22 56 24 Q52 18 46 23 Q38 20 30 28 Z"
+        fill="#4a2c1d"
+        stroke={line}
+        strokeWidth="2.5"
+        strokeLinejoin="round"
+      />
+      {/* 분홍 머리핀 */}
+      <rect x="61" y="16" width="9" height="4" rx="2" fill="#f472b6" stroke={line} strokeWidth="1.5" transform="rotate(25 65 18)" />
+      {/* 콩알 눈 */}
+      <ellipse cx="43" cy="32" rx="2.6" ry="3.2" fill={line} />
+      <ellipse cx="57" cy="32" rx="2.6" ry="3.2" fill={line} />
+      {/* 볼터치 */}
+      <ellipse cx="37" cy="38" rx="4.5" ry="3" fill="#fb7185" opacity="0.5" />
+      <ellipse cx="63" cy="38" rx="4.5" ry="3" fill="#fb7185" opacity="0.5" />
+      {/* 벌린 웃는 입 */}
+      <path d="M46 38 Q50 38 54 38 Q53 44 50 44 Q47 44 46 38 Z" fill="#be123c" stroke={line} strokeWidth="2" strokeLinejoin="round" />
+    </svg>
+  );
+}
+
+// 두 번째 캐릭터 「하루랑」 — 동그란 안경을 쓰고 머리를 위로 묶은(똥머리) 아이. SVG로 직접 그립니다.
+// 한줄이와 다르게: 위로 묶은 똥머리, 동그란 안경, 노란 후드티, 초록 바지.
+// 달력 상자 윗선에 걸터앉아 왼손을 흔듭니다. 배경을 칠하지 않아 투명합니다.
+function HarurangFriend() {
+  const line = "#1c1917"; // 굵은 테두리 선 색 (거의 검정)
+  const skin = "#f5c9a3"; // 피부색
+  return (
+    <svg
+      viewBox="0 0 100 104"
+      role="img"
+      aria-label="하루랑"
+      className="h-20 w-auto"
+    >
+      {/* 다리 두 개 (초록 바지), 파란 운동화 */}
+      <rect x="37" y="72" width="10" height="20" rx="4" fill="#16a34a" stroke={line} strokeWidth="2.5" />
+      <rect x="53" y="72" width="10" height="22" rx="4" fill="#16a34a" stroke={line} strokeWidth="2.5" />
+      <ellipse cx="42" cy="94" rx="7.5" ry="4.5" fill="#3b82f6" stroke={line} strokeWidth="2.5" />
+      <ellipse cx="58" cy="96" rx="7.5" ry="4.5" fill="#3b82f6" stroke={line} strokeWidth="2.5" />
+
+      {/* 왼팔 (위로 들어 손 흔들기) */}
+      <path d="M34 56 Q24 50 20 38" fill="none" stroke={line} strokeWidth="9" strokeLinecap="round" />
+      <path d="M34 56 Q24 50 20 38" fill="none" stroke="#facc15" strokeWidth="5" strokeLinecap="round" />
+      <circle cx="19" cy="34" r="5" fill={skin} stroke={line} strokeWidth="2.5" />
+      <path d="M11 28 L7 25 M10 36 L5 36" stroke={line} strokeWidth="2" strokeLinecap="round" />
+      {/* 오른팔 (몸 옆에 내림, 빈손) */}
+      <path d="M66 56 Q76 62 76 70" fill="none" stroke={line} strokeWidth="9" strokeLinecap="round" />
+      <path d="M66 56 Q76 62 76 70" fill="none" stroke="#facc15" strokeWidth="5" strokeLinecap="round" />
+      <circle cx="76" cy="73" r="4.5" fill={skin} stroke={line} strokeWidth="2.5" />
+
+      {/* 노란 후드티 (몸통) */}
+      <path
+        d="M35 52 Q50 47 65 52 L68 74 Q50 77 32 74 Z"
+        fill="#facc15"
+        stroke={line}
+        strokeWidth="3"
+        strokeLinejoin="round"
+      />
+      {/* 후드 끈 두 줄 */}
+      <path d="M46 53 L45 61 M54 53 L55 61" stroke={line} strokeWidth="2" strokeLinecap="round" />
+      {/* 배 주머니 */}
+      <path d="M41 64 L59 64 L57 71 L43 71 Z" fill="#fde047" stroke={line} strokeWidth="2" strokeLinejoin="round" />
+
+      {/* 머리 위로 묶은 똥머리 (주황빛 갈색) */}
+      <circle cx="50" cy="8" r="7.5" fill="#b45309" stroke={line} strokeWidth="2.5" />
+      {/* 똥머리를 묶은 하늘색 머리끈 */}
+      <rect x="44" y="13" width="12" height="4" rx="2" fill="#38bdf8" stroke={line} strokeWidth="1.5" />
+      {/* 얼굴 */}
+      <circle cx="50" cy="31" r="19" fill={skin} stroke={line} strokeWidth="3" />
+      {/* 위로 빗어 넘긴 머리 (이마가 보이게, 옆머리 조금) */}
+      <path
+        d="M31 30 Q30 14 50 13 Q70 14 69 30 Q66 22 58 20 Q50 18 42 20 Q34 22 31 30 Z"
+        fill="#b45309"
+        stroke={line}
+        strokeWidth="2.5"
+        strokeLinejoin="round"
+      />
+      {/* 동그란 안경 */}
+      <circle cx="43" cy="33" r="6" fill="#ffffff" fillOpacity="0.35" stroke={line} strokeWidth="2.2" />
+      <circle cx="57" cy="33" r="6" fill="#ffffff" fillOpacity="0.35" stroke={line} strokeWidth="2.2" />
+      <line x1="49" y1="33" x2="51" y2="33" stroke={line} strokeWidth="2.2" />
+      {/* 콩알 눈 */}
+      <circle cx="43" cy="33" r="2.3" fill={line} />
+      <circle cx="57" cy="33" r="2.3" fill={line} />
+      {/* 볼터치 */}
+      <ellipse cx="36" cy="41" rx="4" ry="2.6" fill="#fb7185" opacity="0.5" />
+      <ellipse cx="64" cy="41" rx="4" ry="2.6" fill="#fb7185" opacity="0.5" />
+      {/* 씩 웃는 입 */}
+      <path d="M45 42 Q50 47 55 42" fill="none" stroke={line} strokeWidth="2.5" strokeLinecap="round" />
+    </svg>
+  );
+}
+
 function Calendar({
   entries,
   selected,
   onSelect,
   pictureDay,
   defaultColor,
+  onShowBackground,
 }: {
   entries: Entry[]; // 글 목록
   selected: string | null; // 누른 날짜
   onSelect: (day: string | null) => void; // 날짜를 누르면 알려 줄 곳
   pictureDay: string | null; // 그 사진의 날짜
   defaultColor: string; // 기본 배경 색 (사진이 없을 때 네모 색)
+  onShowBackground: () => void; // 하루랑을 두 번 누르면 배경만 보기
 }) {
   const isBrowser = useIsBrowser();
   // 보고 있는 달 (null이면 이번 달)
   const [view, setView] = useState<{ year: number; month: number } | null>(
     null,
   );
+  const [isOpen, setIsOpen] = useState(true); // 달력이 펼쳐져 있는지
 
   // 오늘 날짜는 브라우저에서만 정확히 알 수 있어서, 그 전에는 빈 상자를 보여 줍니다.
   if (!isBrowser) {
     return (
-      <section className="mt-8 h-96 rounded-xl border border-black bg-white" />
+      <section className="mt-16 h-96 rounded-xl border border-black bg-white" />
     );
   }
 
@@ -979,7 +1194,37 @@ function Calendar({
     : [];
 
   return (
-    <section className="mt-8 rounded-xl border border-black bg-white p-4">
+    <>
+    {/* 달력 상자 밖(오른쪽 위)의 접기 단추. 접으면 달력 상자 전체를 숨깁니다. */}
+    <div className="mt-8 flex justify-end">
+      <button
+        type="button"
+        onClick={() => setIsOpen(!isOpen)}
+        aria-expanded={isOpen}
+        aria-controls="calendar-box"
+        aria-label={isOpen ? "달력 접기" : "달력 펼치기"}
+        className="rounded-md text-sm text-stone-500 hover:text-teal-800"
+      >
+        {/* 끄적이기·최근 기록의 접기와 같은 모양: 회색 글자만 */}
+        {isOpen ? "접기 ▲" : "펼치기 ▼"}
+      </button>
+    </div>
+    <section
+      id="calendar-box"
+      hidden={!isOpen}
+      className="relative mt-8 rounded-xl border border-black bg-white p-4"
+    >
+      {/* 달력 상자 왼쪽 윗선에 걸터앉은 「하루랑」. 엉덩이(그림의 세로 78 지점)가 윗선에 닿도록 위로 60px 올립니다.
+          오른쪽 위 작은 사진을 가리지 않게 왼쪽에 앉히고, 눌리지 않게 해 둡니다. */}
+      <div className="absolute left-6 -top-[60px]">
+        <GreetingFriend
+          name="하루랑"
+          message="안녕! 오늘은 무슨 날이었어?"
+          onDoubleClick={onShowBackground}
+        >
+          <HarurangFriend />
+        </GreetingFriend>
+      </div>
       {/* 달력 제목(가운데)과 그날 달력 사진의 작은 그림(오른쪽).
           unoptimized: 내가 고른 사진을 그대로 보여 줍니다. */}
       {/* 세 칸으로 나눕니다: 왼쪽 빈칸 | 가운데 「달력」 | 오른쪽 작은 그림.
@@ -1106,5 +1351,6 @@ function Calendar({
         </div>
       )}
     </section>
+    </>
   );
 }
