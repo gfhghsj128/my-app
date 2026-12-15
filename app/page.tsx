@@ -4,7 +4,6 @@
 
 import Image from "next/image";
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
-import { sampleActivities } from "@/data/sample-activities";
 import { siteTitle } from "@/data/site";
 
 // 목록에 보이는 카드 한 장의 모양
@@ -14,20 +13,9 @@ type Entry = {
   label: string; // 날짜 옆 작은 표시 (출처 또는 분류)
   title: string; // 굵은 글씨로 보이는 내용
   memo: string; // 아래 흐린 글씨 (없으면 비워 둠)
-  isExample: boolean; // 예시 데이터인지
   poster?: string; // 영화 글이면 찾아온 포스터 주소 (없으면 비어 있음)
   photo?: string; // 글과 함께 고른 사진 (없으면 비어 있음)
 };
-
-// 예시 기록을 카드 모양으로 바꿔 둡니다.
-const exampleEntries: Entry[] = sampleActivities.map((activity) => ({
-  id: `example-${activity.id}`,
-  date: activity.date,
-  label: activity.category,
-  title: activity.title,
-  memo: activity.memo,
-  isExample: true,
-}));
 
 // 오늘 날짜를 "2026-12-08" 모양으로 돌려줍니다.
 function today() {
@@ -78,14 +66,18 @@ function saveEntries(list: Entry[]) {
   return true;
 }
 
-// 저장된 글자를 목록으로 바꾸기. 저장된 것이 없으면 예시를 보여 줍니다.
+// 저장된 글자를 목록으로 바꾸기. 저장된 것이 없으면 빈 목록입니다.
+// 예전에 예시 기록이 함께 저장됐다면(번호가 "example-"로 시작) 빼고 보여 줍니다.
 function parseEntries(saved: string | null): Entry[] {
-  if (!saved) return exampleEntries;
+  if (!saved) return [];
   try {
     const list = JSON.parse(saved);
-    return Array.isArray(list) ? list : exampleEntries;
+    if (!Array.isArray(list)) return [];
+    return list.filter(
+      (entry: Entry) => !String(entry.id).startsWith("example-"),
+    );
   } catch {
-    return exampleEntries;
+    return [];
   }
 }
 
@@ -390,7 +382,6 @@ export default function Home() {
       label: "출처 없음", // 끄적이기에는 출처 칸이 없습니다. (수정에서 적을 수 있습니다)
       title: text.trim(),
       memo: "",
-      isExample: false,
       ...(photo ? { photo } : {}), // 사진을 골랐을 때만 넣습니다.
     };
 
@@ -728,11 +719,6 @@ export default function Home() {
                       </span>
                     )}
                     <time dateTime={entry.date}>{entry.date}</time>
-                    {entry.isExample && (
-                      <span className="rounded-full bg-amber-100 px-2 py-0.5 text-amber-900">
-                        예시
-                      </span>
-                    )}
                   </div>
                   {/* 글을 비워 두고 추가한 카드는 이 줄을 건너뜁니다. */}
                   {entry.title && (
